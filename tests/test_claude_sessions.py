@@ -140,9 +140,17 @@ class FakeTools:
         for name, body in (("claude", FAKE_CLAUDE), ("screen", FAKE_SCREEN)):
             path = self.bin_dir / name
             script = textwrap.dedent(body)
-            # Absolute interpreter: the screen-missing test narrows PATH to a directory that holds
-            # only this fake claude, and `/usr/bin/env python3` would then have no python to find.
-            path.write_text(f"#!{PYTHON}\n" + script.split("\n", 1)[1], encoding="utf-8")
+            # The interpreter is absolute because the screen-missing test narrows PATH to a directory
+            # holding only this fake claude, and `/usr/bin/env python3` would then find no python.
+            #
+            # It cannot go in a shebang. A shebang line is split on whitespace by the kernel, so an
+            # interpreter path containing a space -- which this repository's own checkout has, under
+            # "Github Works/For God" -- makes exec fail with ENOENT naming the script, and all 29 tests
+            # in this file fail for a reason that looks nothing like the cause. A /bin/sh wrapper can
+            # quote the path, so the body goes in a sibling .py file and this is a two-line launcher.
+            body_path = self.bin_dir / f"{name}.py"
+            body_path.write_text(script.split("\n", 1)[1], encoding="utf-8")
+            path.write_text(f'#!/bin/sh\nexec "{PYTHON}" "{body_path}" "$@"\n', encoding="utf-8")
             path.chmod(path.stat().st_mode | stat.S_IEXEC)
         monkeypatch.setenv("PATH", str(self.bin_dir) + os.pathsep + os.environ["PATH"])
         monkeypatch.setenv("FAKE_CLAUDE_CALLS", str(self.claude_calls_path))
@@ -482,8 +490,11 @@ def test_run_job_uses_the_local_bin_fallback_for_the_real_subprocess(tmp_path, m
     home = tmp_path / "home"
     script = home / ".local" / "bin" / "claude"
     script.parent.mkdir(parents=True)
+    # Same reason as FakeTools: PYTHON may contain a space, which a shebang cannot carry.
+    body = script.parent / "claude-body.py"
+    body.write_text(f"import json\nprint(json.dumps({CLAUDE_RESULT!r}))\n", encoding="utf-8")
     script.write_text(
-        f"#!{PYTHON}\nimport json\nprint(json.dumps({CLAUDE_RESULT!r}))\n",
+        f'#!/bin/sh\nexec "{PYTHON}" "{body}" "$@"\n',
         encoding="utf-8",
     )
     script.chmod(0o755)
